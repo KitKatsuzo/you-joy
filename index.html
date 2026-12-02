@@ -28,6 +28,12 @@
   header{display:flex;align-items:center;justify-content:space-between;padding:14px 14px 6px 22px}
   .logo{font-family:var(--mincho);font-weight:700;font-size:19px;letter-spacing:.01em}
   .tools{display:flex;gap:2px}
+  .langsel{display:flex;align-items:center;gap:6px;margin:0 6px 0 0;padding:0 4px 0 12px;height:36px;border-radius:18px;box-shadow:inset 0 0 0 1px var(--rule);color:var(--haze);font-size:12px;cursor:pointer}
+  .langsel span{font-family:var(--mincho)}
+  .langsel select{width:auto;background:none;border:none;border-radius:0;padding:0 4px;font-size:14px;color:var(--mist);cursor:pointer}
+  .langsel select:focus{outline:none}
+  .langsel:focus-within{box-shadow:inset 0 0 0 1.5px var(--lamp)}
+  .langsel option{background:var(--dusk)}
   .icon{width:42px;height:42px;border:none;background:none;border-radius:50%;display:grid;place-items:center;color:var(--haze)}
   .icon:hover{color:var(--mist);background:rgba(237,232,245,.06)}
   .icon svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
@@ -129,6 +135,10 @@
 <header>
   <div class="logo">Lyric Lens</div>
   <div class="tools">
+    <label class="langsel" title="訳す言語"><span>訳</span><select id="targetLang" aria-label="訳す言語">
+      <option value="ja">日本語</option><option value="en">English</option><option value="ko">한국어</option>
+      <option value="zh">中文</option><option value="es">Español</option>
+    </select></label>
     <button class="icon" id="settingsOpen" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
   </div>
 </header>
@@ -321,7 +331,7 @@ const WORKER_URL = 'https://black-credit-69e2.7010uno19.workers.dev';   // 例: 
     if (!SERVER && !key) throw new Error('「設定」で Gemini の API キーを入れてください');
     const list = [...(store.get('model') ? [store.get('model')] : []), ...(prefer || []), ...MODELS];
     let lastErr, lastStatus;
-    const body = { contents:[{ role:'user', parts }], generationConfig: json ? { responseMimeType:'application/json', temperature:0.2 } : { temperature:0.2 }, ...extra };
+    const body = { contents:[{ role:'user', parts }], generationConfig: json ? { responseMimeType:'application/json' } : {}, ...extra };
     for (const model of [...new Set(list)]) {
       // 混雑（503/429/500）のときは少し待って同じモデルでもう1回、だめなら次のモデルへ
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -359,7 +369,7 @@ const WORKER_URL = 'https://black-credit-69e2.7010uno19.workers.dev';   // 例: 
   async function geminiListen(wav){
     const b64 = await blobToB64(wav);
     const prompt = `これは今スピーカーから流れている曲を録音したクリップです。
-1. 歌われている歌詞を、聞こえたとおり正確に英語のまま書き起こしてください（推測で補わない）。フレーズごとに「クリップ内で歌い始めた秒数」を付ける。
+1. 歌われている歌詞を、歌われている言語のまま（英語・スペイン語・日本語・韓国語など何語でも、翻訳せずにその言語の文字で）聞こえたとおり正確に書き起こしてください（推測で補わない）。フレーズごとに「クリップ内で歌い始めた秒数」を付ける。
 2. その歌詞が含まれていそうな曲の候補を、あなたの知識から最大3つ挙げてください（有名な曲を優先）。思い当たらなければ空の配列。
 次の JSON だけを返してください:
 {"segments":[{"start":0.0,"text":""}],"candidates":[{"artist":"","title":""}]}`;
@@ -371,7 +381,7 @@ const WORKER_URL = 'https://black-credit-69e2.7010uno19.workers.dev';   // 例: 
 
   // 聞き取った歌詞から、AI の知識で曲の候補を挙げる（Google 検索なし・軽い）
   async function candidatesFromLyrics(heard){
-    const prompt = `次は、今流れている洋楽から聞き取った歌詞の一部です（聞き間違いを含むことがあります）。
+    const prompt = `次は、今流れている曲から聞き取った歌詞の一部です（言語は何語の場合もあり、聞き間違いを含むことがあります）。
 この歌詞が含まれている曲の候補を、可能性の高い順に最大3つ挙げてください。有名な曲を優先。
 JSON {"candidates":[{"artist":"","title":""}]} だけを返してください。
 
@@ -384,7 +394,7 @@ ${heard}`;
 
   // 聞き取った歌詞を Google 検索して曲を特定（AI の当てずっぽうより正確）
   async function identifyByLyrics(heard){
-    const prompt = `次は、今流れている洋楽から聞き取った歌詞の一部です（聞き間違いを含むことがあります）。
+    const prompt = `次は、今流れている曲から聞き取った歌詞の一部です（言語は何語の場合もあり、聞き間違いを含むことがあります）。
 Google 検索で歌詞を調べて、この歌詞の曲を特定してください。
 答えは次の2行だけ。特定できなければ「UNKNOWN」とだけ書く。
 ARTIST: アーティスト名
@@ -449,7 +459,13 @@ ${heard}`;
   }
 
   // ---------- 聞こえた歌詞から曲の再生位置を推定 ----------
-  const words = s => (s || '').toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9\s]/g,' ').split(/\s+/).filter(Boolean);
+  // 照合用の単語分け。アクセント付き文字（ñ, é）やハングルにも対応。
+  // 日本語・中国語は単語の間に空白がないので、1文字ずつに分ける
+  const words = s => {
+    const t = (s || '').normalize('NFKC').toLowerCase().replace(/[’']/g, '');
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(t)) return [...t.replace(/[^\p{L}\p{N}]/gu, '')];
+    return t.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  };
   function similarity(a, b){
     const A = words(a), B = words(b);
     if (!A.length || !B.length) return 0;
@@ -483,15 +499,31 @@ ${heard}`;
     return Math.max(0, bestPos);
   }
 
-  // ---------- 和訳 ----------
+  // ---------- 翻訳（訳す言語は画面上の切り替えで選ぶ） ----------
+  const LANGS = {
+    ja: { name:'日本語', extQ:'和訳' },
+    en: { name:'英語（English）', extQ:'lyrics English translation' },
+    ko: { name:'韓国語（한국어）', extQ:'가사 번역' },
+    zh: { name:'中国語（簡体字）', extQ:'歌词 中文翻译' },
+    es: { name:'スペイン語（Español）', extQ:'letra traducción español' },
+  };
+  function setExtLink(artist, title){
+    const tl = target();
+    $('#extLink').href = 'https://www.google.com/search?q=' + encodeURIComponent(`${artist} ${title} ${LANGS[tl].extQ}`);
+    $('#extLink').textContent = `ほかの人の${tl === 'ja' ? '和訳' : LANGS[tl].name.replace(/（.*）/, '') + '訳'}を Google で探す`;
+  }
+  const target = () => LANGS[store.get('target','ja')] ? store.get('target','ja') : 'ja';
   async function translateLines(artist, title){
-    const cacheKey = 'tr_' + (artist + '|' + title).toLowerCase();
+    const tl = target();
+    const cacheKey = 'tr_' + (tl === 'ja' ? '' : tl + '_') + (artist + '|' + title).toLowerCase();
     const uniq = [...new Set(lines.map(l => l.en).filter(Boolean))];
     let map = null;
     try { map = JSON.parse(store.get(cacheKey, 'null')); } catch {}
     if (!map) {
-      const prompt = `「${artist} - ${title}」の歌詞を、行ごとに自然な日本語に訳してください。
-- 直訳でなく、意味と雰囲気が伝わる歌詞らしい日本語で。スラングや比喩は意訳
+      const prompt = `「${artist} - ${title}」の歌詞を、行ごとに自然な${LANGS[tl].name}に訳してください。
+- 歌詞の元の言語は何語でもかまいません（英語・スペイン語・日本語・韓国語など）
+- 直訳でなく、意味と雰囲気が伝わる歌詞らしい${LANGS[tl].name}で。スラングや比喩は意訳
+- 元の行がすでに${LANGS[tl].name}なら、その行はそのまま返す
 - 出力は入力と同じ ${uniq.length} 個の文字列からなる JSON 配列だけ
 
 入力:
@@ -529,7 +561,7 @@ ${JSON.stringify(uniq)}`;
     $('#title').textContent = title; $('#artist').textContent = artist;
     currentKey = key; lines = ly.lines; synced = ly.synced; hereIdx = -1;
     document.body.classList.add('has-song');
-    $('#extLink').href = 'https://www.google.com/search?q=' + encodeURIComponent(`${artist} ${title} 和訳`);
+    setExtLink(artist, title);
     $('#extLink').style.display = 'inline-block';
     render(); keepAwake(); $('#stage').scrollTop = 0;
     log(`歌詞取得: ${lines.length}行 / タイミング${synced ? 'あり' : 'なし'}`);
@@ -543,7 +575,7 @@ ${JSON.stringify(uniq)}`;
       run(0);
     } else {
       lines.forEach(l => l.ja = ''); render();
-      status('和訳するには「設定」で Gemini のキーを入れてください（英語のまま表示中）');
+      status('訳を出すには「設定」で Gemini のキーを入れてください（原文のまま表示中）');
     }
     return true;
   }
@@ -746,7 +778,7 @@ ${JSON.stringify(uniq)}`;
       if (my !== searchSeq) return;
       if (!list.length && allowAI && hasAI()) {
         // 日本語やうろ覚えの曲名を、AI に正式な英語タイトルへ直してもらう
-        const g = parseJSON(await gemini([{ text: `次の入力は洋楽の曲を探すための検索語です（日本語・カタカナ・うろ覚えの可能性あり）。最も当てはまる曲の英語の正式な曲名とアーティストを JSON {"title":"","artist":""} だけで返してください。\n入力: ${q}` }], true, ['gemini-3.5-flash-lite']));
+        const g = parseJSON(await gemini([{ text: `次の入力は曲（洋楽・K-POP・ラテンなど）を探すための検索語です（日本語・カタカナ・うろ覚えの可能性あり）。最も当てはまる曲の正式な曲名とアーティスト（元の表記）を JSON {"title":"","artist":""} だけで返してください。\n入力: ${q}` }], true, ['gemini-3.5-flash-lite']));
         log('AI による言い換え:', g);
         if (g.title) {
           list = await searchTracks(`${g.title} ${g.artist || ''}`.trim());
@@ -773,6 +805,16 @@ ${JSON.stringify(uniq)}`;
   document.addEventListener('click', e => { if (!$('#finder').contains(e.target)) hideResults(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideResults(); $('#q').blur(); } });
 
+  $('#targetLang').value = target();
+  $('#targetLang').onchange = () => {
+    store.set('target', $('#targetLang').value);
+    log('訳す言語: ' + LANGS[target()].name);
+    if (!lines.length || !hasAI()) return;
+    const artist = $('#artist').textContent, title = $('#title').textContent;
+    setExtLink(artist, title);
+    lines.forEach(l => { if (l.en) l.ja = null; }); render(); status('訳し直しています…');
+    translateLines(artist, title).then(() => { render(); status(''); }).catch(e => { lines.forEach(l => { if (l.ja === null) l.ja = ''; }); render(); status(e.message); });
+  };
   if (SERVER) { $('#serverNote').style.display = 'block'; $('#keyArea').classList.add('hidden'); }
   loadSettings();
   log('起動: ' + (SERVER ? 'サーバー経由 ' : 'キー直接 ') + navigator.userAgent);
