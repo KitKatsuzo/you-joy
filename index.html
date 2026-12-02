@@ -136,8 +136,41 @@
   <div class="logo">Lyric Lens</div>
   <div class="tools">
     <label class="langsel" title="訳す言語"><span>訳</span><select id="targetLang" aria-label="訳す言語">
-      <option value="ja">日本語</option><option value="en">English</option><option value="ko">한국어</option>
-      <option value="zh">中文</option><option value="es">Español</option>
+      <option value="ja">日本語</option>
+      <option value="en">English</option>
+      <option value="ko">한국어</option>
+      <option value="zh">中文（简体）</option>
+      <option value="zh-TW">中文（繁體）</option>
+      <option value="es">Español</option>
+      <option value="pt">Português</option>
+      <option value="fr">Français</option>
+      <option value="de">Deutsch</option>
+      <option value="it">Italiano</option>
+      <option value="nl">Nederlands</option>
+      <option value="sv">Svenska</option>
+      <option value="no">Norsk</option>
+      <option value="da">Dansk</option>
+      <option value="fi">Suomi</option>
+      <option value="pl">Polski</option>
+      <option value="cs">Čeština</option>
+      <option value="hu">Magyar</option>
+      <option value="ro">Română</option>
+      <option value="el">Ελληνικά</option>
+      <option value="ru">Русский</option>
+      <option value="uk">Українська</option>
+      <option value="tr">Türkçe</option>
+      <option value="ar">العربية</option>
+      <option value="he">עברית</option>
+      <option value="fa">فارسی</option>
+      <option value="hi">हिन्दी</option>
+      <option value="bn">বাংলা</option>
+      <option value="ur">اردو</option>
+      <option value="th">ไทย</option>
+      <option value="vi">Tiếng Việt</option>
+      <option value="id">Bahasa Indonesia</option>
+      <option value="ms">Bahasa Melayu</option>
+      <option value="tl">Filipino</option>
+      <option value="sw">Kiswahili</option>
     </select></label>
     <button class="icon" id="settingsOpen" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
   </div>
@@ -435,22 +468,41 @@ ${heard}`;
     return out.sort((a,b) => a.t - b.t);
   }
   const cleanTitle = s => s.replace(/\s*[\(\[].*?(feat|ft\.|remaster|version|edit|live|mix).*?[\)\]]/ig,'').replace(/\s+-\s+.*(remaster|version|edit|live|mix).*$/i,'').trim();
-  async function fetchLyrics(artist, title){
+  // 歌詞を探す。別の曲の歌詞を出さないよう、曲名・アーティスト・曲の長さが合うものだけを採用する
+  const norm = x => (x || '').normalize('NFKC').toLowerCase().replace(/[’'"]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  function lyricScore(d, artist, title, duration){
+    const t1 = norm(cleanTitle(d.trackName)), t2 = norm(cleanTitle(title));
+    const titleOk = t1 === t2 || (t2.length >= 4 && (t1.includes(t2) || t2.includes(t1)));
+    const a1 = norm(d.artistName), a2 = norm(artist);
+    const artistOk = !!a2 && (a1 === a2 || a1.includes(a2) || a2.includes(a1) || similarity(a1, a2) >= 0.5);
+    const durOk = !!(duration && d.duration) && Math.abs(d.duration - duration) <= 5;
+    if (!titleOk || !(artistOk || durOk)) return 0;
+    return 1 + (artistOk ? 1 : 0) + (durOk ? 1 : 0) + (d.syncedLyrics ? 0.5 : 0);
+  }
+  async function fetchLyrics(artist, title, duration){
     const tries = [[artist, title], [artist, cleanTitle(title)]];
     for (const [a, t] of tries) {
       try {
-        const r = await fetchT('https://lrclib.net/api/get?' + new URLSearchParams({ artist_name:a, track_name:t }));
-        if (r.ok) { const d = await r.json(); if (d.syncedLyrics || d.plainLyrics) return pack(d); }
+        const qs = { artist_name:a, track_name:t }; if (duration) qs.duration = Math.round(duration);
+        const r = await fetchT('https://lrclib.net/api/get?' + new URLSearchParams(qs));
+        if (r.ok) { const d = await r.json(); if ((d.syncedLyrics || d.plainLyrics) && lyricScore(d, artist, title, duration)) return pack(d); }
       } catch (e) { log('LRCLIB get 失敗:', e.message); }
     }
+    let best = null, bestS = 0;
     for (const q of [`${artist} ${cleanTitle(title)}`, cleanTitle(title)]) {
       try {
         const r = await fetchT('https://lrclib.net/api/search?' + new URLSearchParams({ q }));
         const list = r.ok ? await r.json() : [];
-        const d = list.find(x => x.syncedLyrics) || list.find(x => x.plainLyrics);
-        if (d) { log(`LRCLIB 検索ヒット: ${d.artistName} - ${d.trackName}`); return pack(d); }
+        for (const d of list) {
+          if (!d.syncedLyrics && !d.plainLyrics) continue;
+          const sc = lyricScore(d, artist, title, duration);
+          if (sc > bestS) { bestS = sc; best = d; }
+        }
+        if (bestS >= 2) break;
       } catch (e) { log('LRCLIB search 失敗:', e.message); }
     }
+    if (best) { log(`LRCLIB 採用: ${best.artistName} - ${best.trackName}（一致度 ${bestS}）`); return pack(best); }
+    log(`LRCLIB: 「${artist} - ${title}」に合う歌詞なし`);
     return null;
   }
   function pack(d){
@@ -500,17 +552,48 @@ ${heard}`;
   }
 
   // ---------- 翻訳（訳す言語は画面上の切り替えで選ぶ） ----------
+  // 訳せる言語（元の歌詞は何語でも OK）
   const LANGS = {
-    ja: { name:'日本語', extQ:'和訳' },
-    en: { name:'英語（English）', extQ:'lyrics English translation' },
-    ko: { name:'韓国語（한국어）', extQ:'가사 번역' },
-    zh: { name:'中国語（簡体字）', extQ:'歌词 中文翻译' },
-    es: { name:'スペイン語（Español）', extQ:'letra traducción español' },
+    'ja': { name:'日本語', short:'日本語', extQ:'和訳' },
+    'en': { name:'英語（English）', short:'英語', extQ:'lyrics English translation' },
+    'ko': { name:'韓国語（한국어）', short:'韓国語', extQ:'lyrics Korean translation' },
+    'zh': { name:'中国語・簡体字（中文）', short:'中国語（簡体字）', extQ:'lyrics Simplified Chinese translation' },
+    'zh-TW': { name:'中国語・繁体字（中文）', short:'中国語（繁体字）', extQ:'lyrics Traditional Chinese translation' },
+    'es': { name:'スペイン語（Español）', short:'スペイン語', extQ:'lyrics Spanish translation' },
+    'pt': { name:'ポルトガル語（Português）', short:'ポルトガル語', extQ:'lyrics Portuguese translation' },
+    'fr': { name:'フランス語（Français）', short:'フランス語', extQ:'lyrics French translation' },
+    'de': { name:'ドイツ語（Deutsch）', short:'ドイツ語', extQ:'lyrics German translation' },
+    'it': { name:'イタリア語（Italiano）', short:'イタリア語', extQ:'lyrics Italian translation' },
+    'nl': { name:'オランダ語（Nederlands）', short:'オランダ語', extQ:'lyrics Dutch translation' },
+    'sv': { name:'スウェーデン語（Svenska）', short:'スウェーデン語', extQ:'lyrics Swedish translation' },
+    'no': { name:'ノルウェー語（Norsk）', short:'ノルウェー語', extQ:'lyrics Norwegian translation' },
+    'da': { name:'デンマーク語（Dansk）', short:'デンマーク語', extQ:'lyrics Danish translation' },
+    'fi': { name:'フィンランド語（Suomi）', short:'フィンランド語', extQ:'lyrics Finnish translation' },
+    'pl': { name:'ポーランド語（Polski）', short:'ポーランド語', extQ:'lyrics Polish translation' },
+    'cs': { name:'チェコ語（Čeština）', short:'チェコ語', extQ:'lyrics Czech translation' },
+    'hu': { name:'ハンガリー語（Magyar）', short:'ハンガリー語', extQ:'lyrics Hungarian translation' },
+    'ro': { name:'ルーマニア語（Română）', short:'ルーマニア語', extQ:'lyrics Romanian translation' },
+    'el': { name:'ギリシャ語（Ελληνικά）', short:'ギリシャ語', extQ:'lyrics Greek translation' },
+    'ru': { name:'ロシア語（Русский）', short:'ロシア語', extQ:'lyrics Russian translation' },
+    'uk': { name:'ウクライナ語（Українська）', short:'ウクライナ語', extQ:'lyrics Ukrainian translation' },
+    'tr': { name:'トルコ語（Türkçe）', short:'トルコ語', extQ:'lyrics Turkish translation' },
+    'ar': { name:'アラビア語（العربية）', short:'アラビア語', extQ:'lyrics Arabic translation' },
+    'he': { name:'ヘブライ語（עברית）', short:'ヘブライ語', extQ:'lyrics Hebrew translation' },
+    'fa': { name:'ペルシャ語（فارسی）', short:'ペルシャ語', extQ:'lyrics Persian translation' },
+    'hi': { name:'ヒンディー語（हिन्दी）', short:'ヒンディー語', extQ:'lyrics Hindi translation' },
+    'bn': { name:'ベンガル語（বাংলা）', short:'ベンガル語', extQ:'lyrics Bengali translation' },
+    'ur': { name:'ウルドゥー語（اردو）', short:'ウルドゥー語', extQ:'lyrics Urdu translation' },
+    'th': { name:'タイ語（ไทย）', short:'タイ語', extQ:'lyrics Thai translation' },
+    'vi': { name:'ベトナム語（Tiếng Việt）', short:'ベトナム語', extQ:'lyrics Vietnamese translation' },
+    'id': { name:'インドネシア語（Bahasa Indonesia）', short:'インドネシア語', extQ:'lyrics Indonesian translation' },
+    'ms': { name:'マレー語（Bahasa Melayu）', short:'マレー語', extQ:'lyrics Malay translation' },
+    'tl': { name:'フィリピン語（Filipino）', short:'フィリピン語', extQ:'lyrics Filipino translation' },
+    'sw': { name:'スワヒリ語（Kiswahili）', short:'スワヒリ語', extQ:'lyrics Swahili translation' },
   };
   function setExtLink(artist, title){
     const tl = target();
     $('#extLink').href = 'https://www.google.com/search?q=' + encodeURIComponent(`${artist} ${title} ${LANGS[tl].extQ}`);
-    $('#extLink').textContent = `ほかの人の${tl === 'ja' ? '和訳' : LANGS[tl].name.replace(/（.*）/, '') + '訳'}を Google で探す`;
+    $('#extLink').textContent = `ほかの人の${tl === 'ja' ? '和訳' : LANGS[tl].short + '訳'}を Google で探す`;
   }
   const target = () => LANGS[store.get('target','ja')] ? store.get('target','ja') : 'ja';
   async function translateLines(artist, title){
@@ -542,7 +625,7 @@ ${JSON.stringify(uniq)}`;
     box.innerHTML = lines.map((l, i) => {
       const gap = !l.en;
       const ja = gap ? '♪' : (l.ja === null ? '<span class="pending">翻訳中…</span>' : esc(l.ja));
-      return `<div class="ln${gap?' gap':''}${i===hereIdx?' here':''}"><div class="ja">${ja}</div>${gap?'':`<div class="en">${esc(l.en)}</div>`}</div>`;
+      return `<div class="ln${gap?' gap':''}${i===hereIdx?' here':''}"><div class="ja" dir="auto">${ja}</div>${gap?'':`<div class="en">${esc(l.en)}</div>`}</div>`;
     }).join('');
   }
   async function keepAwake(){ try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } } catch {} }
@@ -759,7 +842,7 @@ ${JSON.stringify(uniq)}`;
       if (!ly) {
         $('#title').textContent = d.title; $('#artist').textContent = d.artist;
         status('歌詞を探しています…');
-        ly = await fetchLyrics(d.artist, d.title);
+        ly = await fetchLyrics(d.artist, d.title, d.duration);
       }
       if (!ly || !ly.lines.length) { status(`「${d.title}」の歌詞が見つかりませんでした`); return; }
       showLyrics(ly, d.artist, d.title, key);
